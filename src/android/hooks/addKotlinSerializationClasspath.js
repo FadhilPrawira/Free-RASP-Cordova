@@ -10,8 +10,7 @@
  *     apply plugin: 'kotlinx-serialization'
  *
  * (see src/android/talsec.gradle), which requires this classpath to already
- * be declared in that root build.gradle's buildscript { dependencies { } }
- * block:
+ * be declared in that root build.gradle's buildscript { } block:
  *
  *     classpath "org.jetbrains.kotlin:kotlin-serialization:<kotlin-version>"
  *
@@ -21,6 +20,20 @@
  * Cordova's <framework type="gradleReference"> only reaches the APP module's
  * build.gradle, not the root one. This hook does that edit programmatically,
  * right before Gradle runs, by patching the generated root build.gradle file.
+ *
+ * IMPORTANT: this inserts a brand-new, self-contained
+ *   dependencies { classpath "..." }
+ * statement as a direct child of buildscript { ... }, rather than trying to
+ * splice a bare `classpath` line into the EXISTING dependencies { } block
+ * (an earlier version of this hook did that and failed with "Could not find
+ * method classpath() ... on object of type DefaultScriptHandler_Decorated",
+ * because `classpath(...)` is only a valid call inside a dependencies{}
+ * closure, and the regex used to find "the" dependencies block landed in the
+ * wrong scope on cordova-android 15.1's root build.gradle template). Adding
+ * our own separate `dependencies { classpath "..." }` block avoids that
+ * ambiguity entirely - this is the same technique the official
+ * addTalsecGradlePlugin.js hook (bundled with this plugin since v10.2.0)
+ * uses to add its own classpath.
  *
  * KOTLIN_VERSION below must match the Kotlin version actually used by the
  * build toolchain that will run this build (NOT the version requested by this
@@ -44,7 +57,7 @@ const KOTLIN_VERSION = '2.2.10'; // OutSystems MABS 13 toolchain
 // ------------------------------------------------------------------------------
 
 const MARKER = 'org.jetbrains.kotlin:kotlin-serialization';
-const CLASSPATH_LINE = `        classpath "org.jetbrains.kotlin:kotlin-serialization:${KOTLIN_VERSION}"`;
+const SNIPPET = `    dependencies { classpath "org.jetbrains.kotlin:kotlin-serialization:${KOTLIN_VERSION}" }\n`;
 
 module.exports = function (context) {
   const gradleFilePath = path.join(
@@ -72,28 +85,30 @@ module.exports = function (context) {
     return;
   }
 
-  // Find the first `dependencies { ... }` block that sits inside a
-  // `buildscript { ... }` block, and insert our classpath line right after
-  // its opening brace.
-  const match = gradleFile.match(/buildscript\s*\{[\s\S]*?dependencies\s*\{[^\n]*\n/);
+  // Insert a brand-new, self-contained `dependencies { classpath "..." }`
+  // statement right after the opening line of the first `buildscript {`
+  // block - a sibling of the existing dependencies{} block, not nested
+  // inside it. This is a valid, unambiguous call directly on buildscript's
+  // ScriptHandler, regardless of how its existing dependencies{} block is
+  // shaped.
+  const buildscriptMatch = gradleFile.match(/buildscript\s*\{[^\n]*\n/);
 
-  if (!match) {
+  if (!buildscriptMatch) {
     throw new Error(
-      `[addKotlinSerializationClasspath] Could not find a buildscript { dependencies { ... } } ` +
-      `block to patch in ${gradleFilePath}. The root build.gradle template may have changed ` +
-      `shape in this OutSystems MABS toolchain version - inspect the file manually and update ` +
-      `this hook's regex accordingly.`
+      `[addKotlinSerializationClasspath] Could not find a "buildscript {" block to patch in ` +
+      `${gradleFilePath}. The root build.gradle template may have changed shape in this ` +
+      `OutSystems MABS toolchain version - inspect the file manually and update this hook ` +
+      `accordingly.`
     );
   }
 
-  const insertAt = match.index + match[0].length;
-  const updated =
-    gradleFile.slice(0, insertAt) + CLASSPATH_LINE + '\n' + gradleFile.slice(insertAt);
+  const insertAt = buildscriptMatch.index + buildscriptMatch[0].length;
+  const updated = gradleFile.slice(0, insertAt) + SNIPPET + gradleFile.slice(insertAt);
 
   fs.writeFileSync(gradleFilePath, updated, 'utf8');
 
   console.log(
     `[addKotlinSerializationClasspath] Injected "${MARKER}:${KOTLIN_VERSION}" ` +
-    `classpath into ${gradleFilePath}`
+    `classpath (own dependencies{} block) into ${gradleFilePath}`
   );
 };
